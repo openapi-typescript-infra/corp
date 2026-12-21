@@ -26,7 +26,7 @@ paths:
       operationId: getTest
       security:
         - justtellme:
-          - role == "consumer" and userUuid == params.some_uuid
+          - role == "user" and userUuid == params.some_uuid
       responses:
         '204':
           description: OK

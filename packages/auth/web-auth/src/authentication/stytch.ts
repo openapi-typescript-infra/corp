@@ -1,5 +1,5 @@
 import { AuthPrincipal } from '@justtellme/auth-token';
-import { fromExternalID } from '@justtellme/external-id';
+import { ExternalIDType, fromExternalID, toExternalID } from '@justtellme/external-id';
 import type { JTMConfigurationSchema, JTMServiceLocals } from '@justtellme/service';
 import type { ServiceExpress } from '@openapi-typescript-infra/service';
 import { decode } from 'jsonwebtoken';
@@ -74,7 +74,7 @@ export async function getStytchTokenDetail(
   const config = app.locals.config.auth.stytch;
   const client = app.locals.stytch;
 
-  const { session, session_jwt } = await client.sessions
+  const { session, session_jwt, user } = await client.sessions
     .authenticateJwtLocal({
       max_token_age_seconds: config.maxTokenAgeSeconds,
       session_jwt: jwt,
@@ -82,6 +82,7 @@ export async function getStytchTokenDetail(
     .then((session) => ({
       session,
       session_jwt: jwt,
+      user: undefined,
     }))
     .catch(async (error) => {
       const code = (error as { code?: string }).code;
@@ -95,30 +96,26 @@ export async function getStytchTokenDetail(
       throw error;
     });
 
+  const externalId: unknown = session.custom_claims?.id;
+  if (
+    user &&
+    (!user.user_id || session.user_id !== user.user_id || externalId !== user.external_id)
+  ) {
+    app.locals.logger.warn({ sessionId: session.session_id }, 'Stytch session identity mismatch');
+    return undefined;
+  }
+  const uuid = typeof externalId === 'string' ? fromExternalID(externalId, false) : undefined;
+  if (!uuid || toExternalID(ExternalIDType.Consumer, uuid) !== externalId) {
+    app.locals.logger.warn(
+      { sessionId: session.session_id },
+      'Stytch session missing a valid consumer identity',
+    );
+    return undefined;
+  }
   const sessionDetail: StytchSessionDetail = {
     updated_session_jwt: session_jwt,
     session,
   };
-
-  // Ok, if we made it here, we have a valid token, now we just need
-  // to transform it to a AuthPrincipal
-  let externalId: string | undefined = session.custom_claims?.id;
-  if (!externalId) {
-    // We didn't run this yet, the token was valid locally. But to make use of it
-    // upstream will need the user object.
-    const { user } = await client.sessions.authenticate({ session_jwt: jwt }).catch((error) => {
-      app.locals.logger.error(error, 'Token had no custom id and user lookup failed');
-      throw error;
-    });
-    sessionDetail.user = user;
-    externalId = user.external_id as string;
-    app.locals.logger.warn(
-      { sessionId: session.session_id },
-      'Stytch session missing custom_claims',
-    );
-    return undefined;
-  }
-  const uuid = fromExternalID(externalId);
   sessionDetail.principal = new AuthPrincipal({
     sub: uuid,
     aud: ['user'],
